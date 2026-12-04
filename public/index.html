@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Undercooked Leaderboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@700&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="tv" id="tv">
+    <p class="edit-note">Edit mode: tap × to delete a score. Press E to finish.</p>
+
+    <header class="tv-header">
+      <div class="brand">
+        <h1>Undercooked</h1>
+        <p class="sub">Festival Leaderboard &middot; Who served the most dishes?</p>
+      </div>
+      <div class="stat chalkboard">
+        <img src="assets/coin.png" alt="">
+        <div><b id="total-dishes">0</b><span>dishes served today</span></div>
+      </div>
+    </header>
+
+    <div class="banner-space"><div class="banner" id="banner" hidden></div></div>
+
+    <aside class="qr-card chalkboard" id="qr-card" hidden>
+      <div class="qr" id="qr" role="img" aria-label="QR code for the sign-up page"></div>
+      <div class="qr-text">
+        <h2>Scan to sign up</h2>
+        <p>Add your name with your phone</p>
+        <p class="qr-url" id="qr-url"></p>
+      </div>
+    </aside>
+
+    <section class="boards" id="boards" aria-live="polite"></section>
+
+    <footer class="tv-footer">
+      <span id="how"></span>
+      <span class="keys"><kbd>F</kbd> fullscreen <kbd>A</kbd> sign-up page <kbd>E</kbd> edit</span>
+    </footer>
+  </main>
+
+  <script src="qrcode.js"></script>
+  <script src="app.js"></script>
+  <script>
+    const boardsEl = document.getElementById("boards");
+    const bannerEl = document.getElementById("banner");
+    const highlightId = new URLSearchParams(location.search).get("highlight");
+    const HOW_TEXT = `Finished a round? <strong>Scan the QR code</strong> to put your name on the board.`;
+    let editing = false;
+    let lastSignature = "";
+
+    // build the four empty boards once
+    boardsEl.innerHTML = CONFIG.boards.map((b) => `
+      <article class="board chalkboard" data-players="${b.players}">
+        <div class="board-head">${hats(b.players)}<h2>${b.label}</h2></div>
+        <div class="chalk-rule"></div>
+        <div class="cols"><span>Chef / team</span><span>Dishes</span></div>
+        <ol class="rows"></ol>
+      </article>`).join("");
+
+    function renderBoards(scores) {
+      const now = Date.now();
+      for (const b of CONFIG.boards) {
+        const list = boardsEl.querySelector(`[data-players="${b.players}"] .rows`);
+        const top = boardFor(scores, b.players).slice(0, CONFIG.rowsPerBoard);
+        if (top.length === 0) {
+          list.innerHTML = `<li class="empty"><div class="display">Kitchen's open!</div>Be the first ${b.players === 1 ? "chef" : "team"} on this board.</li>`;
+          continue;
+        }
+        list.innerHTML = top.map((s) => {
+          const isNew = s.id === highlightId || now - s.time < CONFIG.newSeconds * 1000;
+          return `<li class="row${isNew ? " is-new" : ""}" data-rank="${s.rank}">
+            <span class="rank">${s.rank}</span>
+            <span class="name" title="${escapeHtml(s.name)}"><span class="name-text">${escapeHtml(s.name)}</span>${isNew ? '<span class="tag-new">NEW</span>' : ""}</span>
+            <span class="score">${s.dishes}
+              <button class="del" data-id="${s.id}" data-name="${escapeHtml(s.name)}" aria-label="Delete ${escapeHtml(s.name)}">×</button></span>
+          </li>`;
+        }).join("");
+      }
+      const total = scores.reduce((sum, s) => sum + s.dishes, 0);
+      document.getElementById("total-dishes").textContent = total.toLocaleString();
+    }
+
+    // drop rows that don't fit this screen, so the TV never shows a cut-off name
+    function fitRows() {
+      for (const list of boardsEl.querySelectorAll(".rows"))
+        while (list.children.length > 3 && list.scrollHeight > list.clientHeight + 1) list.lastElementChild.remove();
+    }
+
+    function renderBanner(rounds) {
+      const fresh = rounds.filter((r) => Date.now() - r.time < CONFIG.bannerMinutes * 60 * 1000);
+      if (fresh.length === 0) { bannerEl.hidden = true; return; }
+      const r = fresh[0];
+      const who = r.team ? `${escapeHtml(r.team)} served` : "Round finished:";
+      const html = `<span class="ray">✦</span><span>${who} <b>${r.dishes} ${r.dishes === 1 ? "dish" : "dishes"}</b>! Scan the QR code to add your name.</span><span class="ray">✦</span>`;
+      if (bannerEl.hidden || bannerEl.dataset.id !== r.id) { bannerEl.innerHTML = html; bannerEl.dataset.id = r.id; }
+      bannerEl.hidden = false;
+    }
+
+    function setFooter(html) { const el = document.getElementById("how"); if (el.innerHTML !== html) el.innerHTML = html; }
+
+    async function refresh() {
+      try {
+        const scores = await API.scores();
+        const rounds = await API.rounds();
+        // only redraw when something changed, so animations don't restart every few seconds
+        const signature = JSON.stringify(scores.map((s) => s.id)) + editing + Math.floor(Date.now() / 15000);
+        if (signature !== lastSignature) { renderBoards(scores); lastSignature = signature; }
+        renderBanner(rounds);
+        fitRows();
+        setFooter(API.demo
+          ? `<span class="offline">Demo mode: scores are saved in this browser only. Run server.py to connect the game.</span>`
+          : HOW_TEXT);
+      } catch (err) {
+        // keep showing the last scores; just warn staff in the footer
+        setFooter(`<span class="offline">${escapeHtml(err.message)} Showing the last scores.</span>`);
+      }
+    }
+
+    // QR code: phones scan it to open the sign-up page
+    async function showQr() {
+      let url = null;
+      if (API.demo) url = new URL("add.html", location.href).href;
+      else {
+        try { url = (await (await fetch("api/info", { cache: "no-store" })).json()).signupUrl; }
+        catch { setTimeout(showQr, 5000); return; }   // server not up yet, try again
+      }
+      if (!url) return;   // server started without --lan: phones can't reach it, so no QR
+      const qr = makeQr(url);
+      const quiet = 3, n = qr.size + quiet * 2;
+      let path = "";
+      for (let r = 0; r < qr.size; r++)
+        for (let c = 0; c < qr.size; c++)
+          if (qr.isDark(r, c)) path += `M${c + quiet} ${r + quiet}h1v1h-1z`;
+      document.getElementById("qr").innerHTML =
+        `<svg viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges"><rect width="${n}" height="${n}" fill="#fff"/><path d="${path}" fill="#2b221b"/></svg>`;
+      document.getElementById("qr-url").textContent = url.replace(/^https?:\/\//, "");
+      document.getElementById("qr-card").hidden = false;
+      lastSignature = "";
+    }
+
+    boardsEl.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".del");
+      if (!btn || !editing) return;
+      if (!confirm(`Delete "${btn.dataset.name}" from the leaderboard?`)) return;
+      try { await API.deleteScore(btn.dataset.id); toast("Score deleted"); lastSignature = ""; refresh(); }
+      catch (err) { toast(err.message); }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "f") {
+        if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.();
+      } else if (key === "a") {
+        window.open("add.html", "undercooked-signup");
+      } else if (key === "e") {
+        editing = !editing;
+        document.body.classList.toggle("editing", editing);
+        document.body.style.cursor = editing ? "" : "none";
+      }
+    });
+
+    // hide the mouse pointer on the TV after a moment of no movement
+    let cursorTimer;
+    document.addEventListener("mousemove", () => {
+      document.body.style.cursor = "";
+      clearTimeout(cursorTimer);
+      if (!editing) cursorTimer = setTimeout(() => (document.body.style.cursor = "none"), 2500);
+    });
+
+    window.addEventListener("resize", () => (lastSignature = ""));
+    document.fonts.addEventListener("loadingdone", fitRows);
+    showQr();
+    refresh();
+    setInterval(refresh, CONFIG.refreshSeconds * 1000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Undercooked · Add your score</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@700&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="entry">
+    <section class="entry-card chalkboard">
+
+      <form id="form" novalidate>
+        <h1>Order Up!</h1>
+        <p class="lead">Put your kitchen on the leaderboard.</p>
+        <div class="chalk-rule"></div>
+
+        <div class="field">
+          <!-- score from the game, filled in automatically -->
+          <div class="your-score" id="your-score" hidden>
+            <img id="score-img" src="assets/takoyaki.png" alt="">
+            <div>
+              <span class="score-label">Your score</span>
+              <span class="score-line"><b id="score-num">0</b> <span id="score-unit">dishes</span></span>
+            </div>
+          </div>
+          <!-- shown only when the game hasn't sent a score (or staff want to type it) -->
+          <div id="manual" hidden>
+            <label class="section-label" for="dishes">How many dishes did you make?</label>
+            <input class="input" id="dishes" type="number" inputmode="numeric" min="0" max="999" placeholder="0">
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="section-label">1. How many players?</span>
+          <div class="seg" role="radiogroup" aria-label="Number of players">
+            <input type="radio" name="players" id="p1" value="1"><label for="p1"><b>1</b>player</label>
+            <input type="radio" name="players" id="p2" value="2"><label for="p2"><b>2</b>players</label>
+            <input type="radio" name="players" id="p3" value="3"><label for="p3"><b>3</b>players</label>
+            <input type="radio" name="players" id="p4" value="4"><label for="p4"><b>4</b>players</label>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="section-label" for="name">2. Your name or team name</label>
+          <input class="input" id="name" maxlength="20" autocomplete="off" placeholder="e.g. Takoyaki Titans">
+        </div>
+
+        <p class="error" id="error" role="alert"></p>
+        <button class="btn" id="save" type="submit">Save my score</button>
+        <a class="foot-link" href="#" id="manual-toggle" hidden></a>
+      </form>
+
+      <div class="done" id="done" hidden>
+        <div class="display">Order up!</div>
+        <p class="big" id="done-rank"></p>
+        <p id="done-detail"></p>
+        <div class="actions">
+          <button class="btn" id="again" type="button">Add another score</button>
+          <a class="btn secondary" href="index.html" style="text-decoration:none; text-align:center">See the leaderboard</a>
+        </div>
+        <p class="foot-link" id="countdown"></p>
+      </div>
+
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+  <script>
+    const form = document.getElementById("form");
+    const manualEl = document.getElementById("manual");
+    const scoreEl = document.getElementById("your-score");
+    const dishesEl = document.getElementById("dishes");
+    const nameEl = document.getElementById("name");
+    const errorEl = document.getElementById("error");
+    const saveBtn = document.getElementById("save");
+    const toggleEl = document.getElementById("manual-toggle");
+    const params = new URLSearchParams(location.search);
+
+    let round = null;     // the newest finished round the game sent, not saved yet
+    let manual = false;   // typing the dishes by hand instead
+    let resetTimer, countdownTimer;
+
+    // ?dishes=14&players=2 pre-fills a typed score (handy for testing)
+    if (params.has("dishes")) { manual = true; dishesEl.value = params.get("dishes"); }
+    if (params.has("players")) { const p = document.getElementById("p" + params.get("players")); if (p) p.checked = true; }
+
+    function useGameScore() { return !manual && !API.demo && round !== null; }
+
+    function renderScore() {
+      const auto = useGameScore();
+      scoreEl.hidden = !auto;
+      manualEl.hidden = auto;
+      if (auto) {
+        document.getElementById("score-num").textContent = round.dishes;
+        document.getElementById("score-unit").textContent = round.dishes === 1 ? "dish" : "dishes";
+        document.getElementById("score-img").src = dishArt(round.level);
+      }
+      // small link for staff to correct the number
+      toggleEl.hidden = API.demo || round === null;
+      toggleEl.textContent = auto ? "Wrong number? Type it yourself" : `Use the game's score (${round ? round.dishes : 0})`;
+      updateSave();
+    }
+
+    function updateSave() {
+      saveBtn.disabled = !useGameScore() && dishesEl.value === "";
+    }
+
+    async function loadRound() {
+      try {
+        const rounds = await API.rounds();
+        round = rounds[0] || null;
+        if (errorEl.dataset.net) { errorEl.textContent = ""; delete errorEl.dataset.net; }
+      } catch (err) {
+        if (!API.demo) { errorEl.textContent = err.message; errorEl.dataset.net = "1"; }   // server down: say so
+      }
+      if (document.getElementById("done").hidden) renderScore();
+    }
+
+    toggleEl.addEventListener("click", (e) => {
+      e.preventDefault();
+      manual = !manual;
+      renderScore();
+      if (manual) dishesEl.focus();
+    });
+    // once someone starts typing a number, keep it even if the game sends a score meanwhile
+    dishesEl.addEventListener("input", () => { if (round === null) manual = true; updateSave(); });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorEl.textContent = "";
+      const players = form.querySelector('input[name="players"]:checked')?.value;
+      const name = nameEl.value.trim();
+      if (!players) return (errorEl.textContent = "Pick how many players were cooking.");
+      if (!name) { nameEl.focus(); return (errorEl.textContent = "Type a name for the board."); }
+      const body = { name, players: Number(players) };
+      if (!useGameScore()) {
+        const dishes = Number(dishesEl.value);
+        if (dishesEl.value === "" || !Number.isInteger(dishes) || dishes < 0 || dishes > 999) return (errorEl.textContent = "Dishes must be a whole number from 0 to 999.");
+        body.dishes = dishes;
+      }
+      // a typed correction still uses up the game's round, so it leaves the TV banner
+      if (round && !API.demo) body.roundId = round.id;
+      saveBtn.disabled = true;
+      try {
+        const { entry, rank } = await API.addScore(body);
+        showDone(entry, rank);
+      } catch (err) {
+        errorEl.textContent = err.message;
+        loadRound();
+      } finally {
+        updateSave();
+      }
+    });
+
+    function showDone(entry, rank) {
+      form.hidden = true;
+      document.getElementById("done").hidden = false;
+      document.getElementById("done-rank").textContent = `#${rank} on the ${entry.players}-player board`;
+      document.getElementById("done-detail").textContent = `${entry.name} · ${entry.dishes} ${entry.dishes === 1 ? "dish" : "dishes"}`;
+      let left = CONFIG.resetSeconds;
+      const tick = () => { document.getElementById("countdown").textContent = `Clearing for the next team in ${left}s`; left--; };
+      tick();
+      countdownTimer = setInterval(tick, 1000);
+      resetTimer = setTimeout(reset, CONFIG.resetSeconds * 1000);
+    }
+
+    function reset() {
+      clearTimeout(resetTimer); clearInterval(countdownTimer);
+      form.reset();
+      manual = false; round = null;
+      errorEl.textContent = "";
+      document.getElementById("done").hidden = true;
+      form.hidden = false;
+      loadRound();
+    }
+    document.getElementById("again").addEventListener("click", reset);
+
+    loadRound();
+    setInterval(loadRound, CONFIG.refreshSeconds * 1000);
+  </script>
+</body>
+</html>
